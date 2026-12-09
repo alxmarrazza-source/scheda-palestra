@@ -1,6 +1,6 @@
 // Tiene l'app sul telefono: si apre subito anche senza rete,
 // e quando c'è rete scarica in silenzio la versione nuova per la volta dopo.
-const CACHE = 'palestra-1';
+const CACHE = 'palestra-2';
 const FILES = [
   './', 'index.html', 'style.css', 'plan.js', 'app.js', 'manifest.webmanifest',
   'assets/fonts/source-sans-3-latin.woff2', 'assets/fonts/source-sans-3-latin-ext.woff2',

@@ -8,13 +8,30 @@ const ENDED_SHOW_MS = 45e3;     // quanto resta visibile "Recupero finito"
 
 /* ---------- dati ---------- */
 
-function blank() { return { v: 1, sessions: [], timer: null, focus: {}, draft: null, lastBackup: null }; }
+// custom = ordine e nomi cambiati sul telefono; lo storico resta legato all'id, non al nome
+function blank() { return { v: 1, sessions: [], timer: null, focus: {}, draft: null, lastBackup: null, custom: { order: {}, names: {} } }; }
 function load() {
   try {
     const s = JSON.parse(localStorage.getItem(KEY));
-    if (s && s.v === 1 && Array.isArray(s.sessions)) return Object.assign(blank(), s);
+    if (s && s.v === 1 && Array.isArray(s.sessions)) return tidy(Object.assign(blank(), s));
   } catch (e) { /* dati illeggibili: si riparte puliti */ }
   return blank();
+}
+// tiene solo ordini e nomi ben fatti (anche da una copia vecchia o modificata a mano)
+function tidy(s) {
+  const c = s.custom && typeof s.custom === 'object' ? s.custom : {};
+  const out = { order: {}, names: {} };
+  if (c.order && typeof c.order === 'object') {
+    for (const d of DAYS) if (Array.isArray(c.order[d]) && c.order[d].every(x => typeof x === 'string')) out.order[d] = c.order[d].slice();
+  }
+  if (c.names && typeof c.names === 'object') {
+    for (const k of Object.keys(c.names)) {
+      const t = typeof c.names[k] === 'string' ? c.names[k].replace(/\s+/g, ' ').trim().slice(0, 40) : '';
+      if (t) out.names[k] = t;
+    }
+  }
+  s.custom = out;
+  return s;
 }
 let S = load();
 function save() { localStorage.setItem(KEY, JSON.stringify(S)); }
@@ -22,9 +39,33 @@ function save() { localStorage.setItem(KEY, JSON.stringify(S)); }
 const partsOf = it => (it.parts ? it.parts : [it]);
 const count = (s, id) => (s && s.log[id] ? s.log[id].length : 0);
 
+/* ---------- la scheda con l'ordine e i nomi scelti sul telefono ---------- */
+
+let planCache = {};
+function planOf(day) {
+  if (planCache[day]) return planCache[day];
+  const ord = S.custom.order[day] || [];
+  const pos = id => { const i = ord.indexOf(id); return i < 0 ? ord.length : i; };
+  const names = S.custom.names;
+  const rename = ex => (Object.prototype.hasOwnProperty.call(names, ex.id) ? { ...ex, name: names[ex.id] } : ex);
+  planCache[day] = PLAN[day]
+    .map((it, i) => ({ it, i }))
+    .sort((a, b) => pos(a.it.id) - pos(b.it.id) || a.i - b.i)
+    .map(({ it }) => (it.parts ? { ...it, parts: it.parts.map(rename) } : rename(it)));
+  return planCache[day];
+}
+function customChanged() { planCache = {}; save(); }
+// il nome scritto nella scheda originale, e gli altri giorni che hanno lo stesso esercizio
+function baseEx(id) {
+  for (const d of DAYS) for (const it of PLAN[d]) for (const p of partsOf(it)) if (p.id === id) return p;
+  return null;
+}
+const daysWith = id => DAYS.filter(d => PLAN[d].some(it => partsOf(it).some(p => p.id === id)));
+const renamed = id => Object.prototype.hasOwnProperty.call(S.custom.names, id);
+
 function steps(day) {
   const out = [];
-  for (const it of PLAN[day]) {
+  for (const it of planOf(day)) {
     if (it.parts) {
       const rounds = Math.max(...it.parts.map(p => p.sets));
       for (let r = 0; r < rounds; r++) for (const p of it.parts) if (r < p.sets) out.push({ item: it, ex: p, i: r });
@@ -79,7 +120,7 @@ function proposal(st, s) {
 }
 function estimateMin(day) {
   let sec = 0, lastRest = 0;
-  for (const it of PLAN[day]) {
+  for (const it of planOf(day)) {
     const rounds = it.parts ? Math.max(...it.parts.map(p => p.sets)) : it.sets;
     const n = partsOf(it).reduce((a, p) => a + p.sets, 0);
     sec += n * WORK_S + rounds * it.rest;
@@ -104,7 +145,9 @@ function presc(it) {
   if (it.parts) return `${it.label} · ${it.parts.map(p => `${p.sets} × ${p.reps}`).join(' + ')} · ${restTxt(it.rest)}`;
   return `${it.sets} × ${it.reps}${it.note ? ' ' + it.note : ''} · ${restTxt(it.rest)}${it.load ? ' · ' + it.load : ''}`;
 }
-const itemName = it => (it.parts ? it.parts.map(p => p.name).join(' + ') : it.name);
+// i nomi possono essere scritti a mano: si mostrano sempre come testo, mai come codice
+const esc = t => String(t).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const itemName = it => esc(it.parts ? it.parts.map(p => p.name).join(' + ') : it.name);
 
 /* ---------- icone (tratto unico, 2,4) ---------- */
 
@@ -120,7 +163,8 @@ const I = {
 
 /* ---------- stato dell'interfaccia ---------- */
 
-const ui = { day: null, open: null, edit: false, lastSeen: Date.now(), flipKey: null, lastLog: 0 };
+// rename = l'esercizio di cui si sta cambiando il nome; noClickUntil = dopo un trascinamento il tocco non apre la riga
+const ui = { day: null, open: null, edit: false, rename: null, lastSeen: Date.now(), flipKey: null, lastLog: 0, noClickUntil: 0 };
 
 function initialDay() {
   const recent = [...S.sessions].reverse().find(s => Object.keys(s.log).length);
@@ -156,7 +200,11 @@ function render() {
       <div id="rest-slot">${restHTML(day, s, st)}</div>
     </div>
     <section class="list" aria-label="Esercizi del giorno ${day}">
-      ${PLAN[day].map(it => rowHTML(day, s, st, it)).join('')}
+      ${planOf(day).map(it => rowHTML(day, s, st, it)).join('')}
+      <div class="more">
+        <p>Per cambiare l'ordine tieni premuto un esercizio e trascinalo.</p>
+        ${S.custom.order[day] ? `<button type="button" class="b-line" data-a="reset">Rimetti l'ordine della scheda</button>` : ''}
+      </div>
       ${backupHTML()}
     </section>`;
 
@@ -187,7 +235,7 @@ function signHTML(day, s, st) {
   if (it.parts) {
     const pi = it.parts.indexOf(ex);
     const other = it.parts[pi === 0 ? 1 : 0];
-    lines.push(pi === 0 ? `${it.label}: poi subito ${other.name}` : `${it.label}: poi recupero ${restTxt(it.rest)}`);
+    lines.push(pi === 0 ? `${it.label}: poi subito ${esc(other.name)}` : `${it.label}: poi recupero ${restTxt(it.rest)}`);
   } else if (ref) lines[0] += ` · recupero ${restTxt(it.rest)}`;
 
   let kgPart;
@@ -211,7 +259,7 @@ function signHTML(day, s, st) {
       : `<button type="button" class="b-line" data-a="edit">Cambia</button><button type="button" class="b-go" data-a="log">Serie fatta</button>`;
 
   return `<section class="sign" aria-live="polite">
-      <p class="l1">${ic(I.arrow)}<span class="name">${ex.name}</span><span class="of">serie ${st.i + 1} di ${ex.sets}</span></p>
+      <p class="l1">${ic(I.arrow)}<span class="name">${esc(ex.name)}</span><span class="of">serie ${st.i + 1} di ${ex.sets}</span></p>
       ${body}
       ${lines.map(l => `<p class="prev">${l}</p>`).join('')}
       <div class="ctl">${ctl}</div>
@@ -260,11 +308,11 @@ function rowHTML(day, s, st, it) {
   const isDone = got >= need;
   const open = ui.open === it.id;
   const state = isDone ? 'fatto' : got ? `${got} di ${need}` : '';
-  const mark = isCur ? ic(I.arrow, 20) : isDone ? ic(I.check, 20) : '';
+  const mark = isDone ? ic(I.check, 20) : '';
   return `
-    <button type="button" class="row${isCur ? ' cur' : ''}${isDone ? ' done' : ''}" data-a="open" data-v="${it.id}" aria-expanded="${open}">
+    <button type="button" class="row${isCur ? ' cur' : ''}${isDone ? ' done' : ''}" data-a="open" data-v="${it.id}" aria-expanded="${open}"${isCur ? ' aria-current="step"' : ''}>
       <span class="mark">${mark}</span>
-      <span class="nm">${itemName(it)}<small>${presc(it)}</small></span>
+      <span class="nm"><span class="nt">${itemName(it)}</span><small>${presc(it)}</small></span>
       <span class="st">${state}</span>
     </button>
     ${open ? detHTML(day, s, st, it, isCur, isDone) : ''}`;
@@ -272,13 +320,14 @@ function rowHTML(day, s, st, it) {
 
 function detHTML(day, s, st, it, isCur, isDone) {
   const parts = partsOf(it);
+  if (ui.rename === it.id) return renameHTML(day, it);
   const tables = parts.map(p => {
     const today = (s && s.log[p.id]) || [];
     const lt = lastTime(p.id, s);
     const cols = Math.max(p.sets, today.length, lt ? lt.sets.length : 0);
     const cells = arr => Array.from({ length: cols }, (_, i) => `<td>${arr[i] ? shortTxt(arr[i], p) : '—'}</td>`).join('');
     return `<table class="reg">
-      <caption>${parts.length > 1 ? p.name + ' · ' : ''}${p.zavorra ? 'kg di zavorra × ripetizioni' : 'kg × ripetizioni'}</caption>
+      <caption>${parts.length > 1 ? esc(p.name) + ' · ' : ''}${p.zavorra ? 'kg di zavorra × ripetizioni' : 'kg × ripetizioni'}</caption>
       <tr><th scope="row">Oggi</th>${cells(today)}</tr>
       <tr><th scope="row">${lt ? dateFmt.format(lt.s.start) : 'Ultima volta'}</th>${lt ? cells(lt.sets) : `<td colspan="${cols}" class="none">ancora nessuna</td>`}</tr>
     </table>`;
@@ -287,7 +336,26 @@ function detHTML(day, s, st, it, isCur, isDone) {
   const btns = [];
   if (!isCur && !isDone) btns.push(`<button type="button" class="b-line" data-a="focus" data-v="${it.id}">Fai adesso</button>`);
   if (any) btns.push(`<button type="button" class="b-line" data-a="undo" data-v="${it.id}">Togli l'ultima serie</button>`);
-  return `<div class="det">${tables}${btns.length ? `<div class="det-ctl">${btns.join('')}</div>` : ''}</div>`;
+  btns.push(`<button type="button" class="b-line" data-a="rename" data-v="${it.id}">${parts.length > 1 ? 'Cambia i nomi' : 'Cambia nome'}</button>`);
+  return `<div class="det">${tables}<div class="det-ctl">${btns.join('')}</div></div>`;
+}
+
+// il nome si scrive al posto delle tabelle; si salva a ogni lettera
+function renameHTML(day, it) {
+  const parts = partsOf(it);
+  const fields = parts.map((p, k) => {
+    const others = daysWith(p.id).filter(d => d !== day);
+    const label = parts.length > 1 ? (k ? 'Secondo esercizio' : 'Primo esercizio') : 'Nome';
+    return `<label for="nm-${p.id}">${label}</label>
+      <input id="nm-${p.id}" data-n="${p.id}" value="${esc(p.name)}" placeholder="${esc(baseEx(p.id).name)}" maxlength="40" autocomplete="off" autocapitalize="sentences" spellcheck="false" enterkeyhint="${k < parts.length - 1 ? 'next' : 'done'}">
+      ${others.length ? `<small>Il nome cambia anche nel giorno ${others.join(' e ')}</small>` : ''}`;
+  }).join('');
+  const changed = parts.some(p => renamed(p.id));
+  return `<div class="det"><div class="ren">${fields}</div>
+    <div class="det-ctl">
+      <button type="button" class="b-line" data-a="renamed">Fatto</button>
+      <button type="button" class="b-line" data-a="unname" data-v="${it.id}"${changed ? '' : ' hidden'}>${parts.length > 1 ? 'Rimetti i nomi della scheda' : 'Rimetti il nome della scheda'}</button>
+    </div></div>`;
 }
 
 function backupHTML() {
@@ -330,7 +398,8 @@ const nextIn = (day, s, it) => steps(day).some(x => x.item === it && x.i >= coun
 function undo(itemId) {
   const day = ui.day, s = activeSession(day);
   if (!s) return;
-  const it = PLAN[day].find(x => x.id === itemId);
+  const it = planOf(day).find(x => x.id === itemId);
+  if (!it) return;
   let best = null;
   for (const p of partsOf(it)) {
     const a = s.log[p.id];
@@ -345,6 +414,176 @@ function undo(itemId) {
   save();
   render();
 }
+
+/* ---------- nomi ---------- */
+
+function setName(id, value) {
+  const t = value.replace(/\s+/g, ' ').trim().slice(0, 40);
+  const ex = baseEx(id);
+  if (!ex) return;
+  if (!t || t === ex.name) delete S.custom.names[id]; else S.custom.names[id] = t;
+  customChanged();
+  // si aggiornano solo il cartello giallo e il nome nella riga, per non togliere la tastiera
+  const day = ui.day, s = activeSession(day);
+  const sign = app.querySelector('.sign');
+  if (sign) sign.outerHTML = signHTML(day, s, nextStep(day, s));
+  const it = planOf(day).find(x => partsOf(x).some(p => p.id === id));
+  if (!it) return;
+  const nt = app.querySelector(`.row[data-v="${it.id}"] .nt`);
+  if (nt) nt.textContent = partsOf(it).map(p => p.name).join(' + ');
+  const back = app.querySelector(`[data-a="unname"][data-v="${it.id}"]`);
+  if (back) back.hidden = !partsOf(it).some(p => renamed(p.id));
+}
+function unname(itemId) {
+  const it = planOf(ui.day).find(x => x.id === itemId);
+  if (!it) return;
+  for (const p of partsOf(it)) delete S.custom.names[p.id];
+  customChanged();
+  render();
+}
+function resetOrder(day) {
+  if (!confirm(`Rimetto gli esercizi del giorno ${day} nell'ordine della scheda?`)) return;
+  delete S.custom.order[day];
+  customChanged();
+  render();
+}
+
+/* ---------- ordine: tieni premuto un esercizio e trascinalo ---------- */
+
+const HOLD_MS = 400;   // quanto tenere premuto prima che la riga si stacchi
+const SLOP = 8;        // se il dito si muove di più prima, è uno scorrimento della pagina
+let drag = null;
+
+function holdStart(target, x, y, kind, pid) {
+  if (drag) return;
+  const row = target.closest && target.closest('.list .row');
+  if (!row) return;
+  drag = { row, kind, pid, x0: x, y0: y, y, lifted: false, raf: 0 };
+  drag.timer = setTimeout(lift, HOLD_MS);
+  row.classList.add('hold');
+}
+function lift() {
+  const d = drag;
+  if (!d) return;
+  // il dettaglio aperto si chiude, così le righe sono tutte di seguito
+  const grab = d.y - d.row.getBoundingClientRect().top;
+  const det = app.querySelector('.list .det');
+  if (det) {
+    if (document.activeElement && det.contains(document.activeElement)) document.activeElement.blur();
+    const owner = det.previousElementSibling;
+    if (owner) owner.setAttribute('aria-expanded', 'false');
+    const before = d.row.getBoundingClientRect().top;
+    det.remove();
+    // se il dettaglio era sopra, la pagina scorre di quanto era alto: la riga resta sotto il dito
+    const shift = d.row.getBoundingClientRect().top - before;
+    if (shift) window.scrollBy(0, shift);
+  }
+  ui.open = null; ui.rename = null;
+  const sy = scrollY;
+  const rows = [...app.querySelectorAll('.list .row')];
+  d.items = rows.map(r => { const b = r.getBoundingClientRect(); return { r, top: b.top + sy, h: b.height }; });
+  d.from = d.to = rows.indexOf(d.row);
+  d.grab = grab;
+  d.lifted = true;
+  d.row.classList.remove('hold');
+  d.row.classList.add('lift');
+  app.querySelector('.list').classList.add('dragging');
+  place();
+  d.raf = requestAnimationFrame(autoScroll);
+}
+// mette la riga sotto il dito e fa spazio alle altre
+function place() {
+  const d = drag, me = d.items[d.from];
+  const first = d.items[0], last = d.items[d.items.length - 1];
+  const top = Math.min(Math.max(d.y + scrollY - d.grab, first.top), last.top + last.h - me.h);
+  d.row.style.transform = `translateY(${top - me.top}px)`;
+  const c = top + me.h / 2;
+  let to = 0;
+  d.items.forEach((x, k) => { if (k !== d.from && x.top + x.h / 2 < c) to++; });
+  if (to === d.to) return;
+  d.to = to;
+  d.items.forEach((x, k) => {
+    if (k === d.from) return;
+    const dy = d.from < to && k > d.from && k <= to ? -me.h : to < d.from && k >= to && k < d.from ? me.h : 0;
+    x.r.style.transform = dy ? `translateY(${dy}px)` : '';
+  });
+}
+// vicino al bordo dello schermo la pagina scorre da sola
+function autoScroll() {
+  const d = drag;
+  if (!d || !d.lifted) return;
+  const edge = 72, h = innerHeight;
+  const v = d.y < edge ? -(edge - d.y) / 5 : d.y > h - edge ? (d.y - (h - edge)) / 5 : 0;
+  if (v) {
+    const before = scrollY;
+    window.scrollBy(0, Math.max(-14, Math.min(14, v)));
+    if (scrollY !== before) place();
+  }
+  d.raf = requestAnimationFrame(autoScroll);
+}
+function dragMove(x, y) {
+  const d = drag;
+  d.y = y;
+  if (!d.lifted) { if (Math.hypot(x - d.x0, y - d.y0) > SLOP) drop(false); return; }
+  place();
+}
+function drop(keep) {
+  const d = drag;
+  if (!d) return;
+  drag = null;
+  clearTimeout(d.timer);
+  cancelAnimationFrame(d.raf);
+  if (!d.lifted) { d.row.classList.remove('hold'); return; }
+  ui.noClickUntil = Date.now() + 500;
+  const day = ui.day, id = d.row.dataset.v;
+  const finish = () => {
+    if (keep && d.to !== d.from) {
+      const ids = d.items.map(x => x.r.dataset.v);
+      ids.splice(d.to, 0, ids.splice(d.from, 1)[0]);
+      if (ids.join() === PLAN[day].map(it => it.id).join()) delete S.custom.order[day];
+      else S.custom.order[day] = ids;
+      customChanged();
+    }
+    render();
+    const row = app.querySelector(`.list .row[data-v="${id}"]`);
+    if (row && keep && d.to !== d.from) row.classList.add('moved');
+  };
+  // la riga si posa nel suo posto, poi l'elenco si ridisegna nel nuovo ordine
+  const k = keep ? d.to : d.from;
+  let dy = 0;
+  if (k > d.from) for (let j = d.from + 1; j <= k; j++) dy += d.items[j].h;
+  else for (let j = k; j < d.from; j++) dy -= d.items[j].h;
+  if (matchMedia('(prefers-reduced-motion: reduce)').matches) { finish(); return; }
+  d.row.classList.add('settle');
+  d.row.style.transform = `translateY(${dy}px)`;
+  if (!keep) d.items.forEach(x => { if (x.r !== d.row) x.r.style.transform = ''; });
+  setTimeout(finish, 170);
+}
+
+// dito: eventi touch (su iPhone fermano lo scorrimento in modo affidabile); mouse: eventi pointer
+app.addEventListener('touchstart', e => {
+  if (e.touches.length !== 1) { if (drag) drop(drag.lifted); return; }
+  const t = e.changedTouches[0];
+  holdStart(e.target, t.clientX, t.clientY, 'touch', t.identifier);
+}, { passive: true });
+app.addEventListener('touchmove', e => {
+  if (!drag || drag.kind !== 'touch') return;
+  const t = [...e.changedTouches].find(x => x.identifier === drag.pid);
+  if (!t) return;
+  if (drag.lifted) e.preventDefault();   // mentre si trascina la pagina non scorre
+  dragMove(t.clientX, t.clientY);
+}, { passive: false });
+app.addEventListener('touchend', e => {
+  if (drag && drag.kind === 'touch' && [...e.changedTouches].some(x => x.identifier === drag.pid)) drop(true);
+});
+app.addEventListener('touchcancel', () => { if (drag && drag.kind === 'touch') drop(false); });
+app.addEventListener('pointerdown', e => { if (e.pointerType === 'mouse' && e.button === 0) holdStart(e.target, e.clientX, e.clientY, 'mouse', e.pointerId); });
+window.addEventListener('pointermove', e => { if (drag && drag.kind === 'mouse' && e.pointerId === drag.pid) dragMove(e.clientX, e.clientY); });
+window.addEventListener('pointerup', e => { if (drag && drag.kind === 'mouse' && e.pointerId === drag.pid) drop(true); });
+window.addEventListener('pointercancel', e => { if (drag && drag.kind === 'mouse' && e.pointerId === drag.pid) drop(false); });
+// dopo aver posato una riga, il tocco che segue non la apre
+app.addEventListener('click', e => { if (Date.now() < ui.noClickUntil) { e.stopPropagation(); e.preventDefault(); } }, true);
+app.addEventListener('contextmenu', e => { if (drag) e.preventDefault(); });
 
 /* ---------- timer di recupero ---------- */
 
@@ -466,9 +705,10 @@ restoreInput.addEventListener('change', async () => {
     if (!validCopy(d)) throw new Error('formato');
     const n = d.sessions.length;
     if (!confirm(`La copia contiene ${n} ${n === 1 ? 'allenamento' : 'allenamenti'}. Sostituisce i dati di questo telefono: continuo?`)) return;
-    S = Object.assign(blank(), d);
+    S = tidy(Object.assign(blank(), d));
+    planCache = {};
     save();
-    ui.day = initialDay(); ui.open = null; ui.edit = false;
+    ui.day = initialDay(); ui.open = null; ui.edit = false; ui.rename = null;
     render();
   } catch (e) {
     alert('Questo file non è una copia della scheda. Scegli il file «scheda-palestra-…json» che avevi salvato.');
@@ -503,15 +743,25 @@ app.addEventListener('click', e => {
       break;
     }
     case 'skip': stopTimer(); save(); render(); break;
-    case 'open': ui.open = ui.open === v ? null : v; render(); break;
+    case 'open': ui.open = ui.open === v ? null : v; ui.rename = null; render(); break;
     case 'focus': S.focus[day] = { id: v, t: Date.now() }; S.draft = null; ui.edit = false; ui.open = null; save(); render(); window.scrollTo({ top: 0, behavior: 'smooth' }); break;
     case 'undo': undo(v); break;
     case 'export': exportData(); break;
     case 'import': restoreInput.click(); break;
+    case 'rename': {
+      ui.rename = v; render();
+      const f = app.querySelector('.ren input');
+      if (f) { f.focus(); f.setSelectionRange(f.value.length, f.value.length); }
+      break;
+    }
+    case 'renamed': ui.rename = null; render(); break;
+    case 'unname': unname(v); break;
+    case 'reset': resetOrder(day); break;
   }
 });
 
 app.addEventListener('input', e => {
+  if (e.target.dataset && e.target.dataset.n) { setName(e.target.dataset.n, e.target.value); return; }
   const f = e.target.dataset && e.target.dataset.f;
   if (!f) return;
   const day = ui.day, s = activeSession(day), st = nextStep(day, s);
@@ -525,12 +775,23 @@ app.addEventListener('input', e => {
   const go = app.querySelector('.b-go[data-a="log"]');
   if (go) go.disabled = d.kg == null || !(d.reps > 0);
 });
-app.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.matches('input')) e.target.blur(); });
+app.addEventListener('keydown', e => {
+  if (e.key !== 'Enter' || !e.target.matches('input')) return;
+  if (e.target.dataset.n) {
+    // nei nomi «Invio» passa al campo dopo, dall'ultimo chiude
+    const all = [...app.querySelectorAll('.ren input')];
+    const next = all[all.indexOf(e.target) + 1];
+    e.preventDefault();
+    if (next) next.focus(); else { ui.rename = null; render(); }
+    return;
+  }
+  e.target.blur();
+});
 app.addEventListener('animationend', e => e.target.classList.remove('flip'));
 
 document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState !== 'visible') { ui.lastSeen = Date.now(); return; }
-  if (Date.now() - ui.lastSeen > 3600e3) { ui.day = initialDay(); ui.open = null; ui.edit = false; }
+  if (document.visibilityState !== 'visible') { ui.lastSeen = Date.now(); if (drag) drop(false); return; }
+  if (Date.now() - ui.lastSeen > 3600e3) { ui.day = initialDay(); ui.open = null; ui.edit = false; ui.rename = null; }
   if (phase() === 'run') scheduleBeep((S.timer.end - Date.now()) / 1000); else cancelBeep();
   render();
 });
