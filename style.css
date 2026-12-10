@@ -62,6 +62,10 @@ button { font: inherit; color: inherit; background: none; border: 0; cursor: poi
 .seg button + button { border-left: 1.5px solid var(--edge); }
 .seg button[aria-pressed="true"] { background: var(--panel); color: var(--ink); }
 .seg button:focus-visible { outline-offset: -4px; }
+.seg .add { display: grid; place-items: center; }
+/* più di tre giorni: la scelta del giorno scende sotto il titolo e prende tutta la riga */
+.top.many .seg { grid-column: 1 / -1; grid-row: 3; margin-top: 12px; }
+.top.many .seg button { flex: 1; width: auto; }
 
 /* ---------- cartello giallo ---------- */
 
@@ -82,16 +86,19 @@ button { font: inherit; color: inherit; background: none; border: 0; cursor: poi
 .prev { font-size: 16px; margin-top: 6px; }
 .big + .prev { margin-top: 10px; }
 .ctl { display: flex; gap: 10px; margin-top: 16px; }
-.b-go, .b-line { min-height: 52px; border-radius: 10px; font-weight: 700; font-size: 17px; padding: 0 18px; }
+.b-go, .b-line, .b-yes { min-height: 52px; border-radius: 10px; font-weight: 700; font-size: 17px; padding: 0 18px; }
 .b-go { flex: 1; background: var(--ink); color: var(--panel); }
 .b-go:disabled { opacity: .35; cursor: default; }
 .b-line { border: 2px solid var(--edge); color: var(--white); }
 .sign .b-line { border-color: var(--ink); color: var(--ink); min-width: 110px; }
+.b-yes { flex: 1; background: var(--panel); color: var(--ink); }
+.b-yes:disabled { opacity: .35; cursor: default; }
 .b-line.sm { min-height: 44px; font-size: 16px; font-weight: 600; padding: 0 16px; border-width: 1.5px; }
 @media (hover: hover) {
   .b-go:not(:disabled):hover { background: #2a2a2a; }
   .b-line:hover { border-color: var(--white); }
   .sign .b-line:hover { background: rgba(17, 17, 17, .08); }
+  .b-yes:not(:disabled):hover { background: #FFD83D; }
   .row:hover .nm { color: var(--panel); }
 }
 
@@ -168,7 +175,9 @@ button { font: inherit; color: inherit; background: none; border: 0; cursor: poi
 /* ---------- ordine e nomi ---------- */
 
 .more { margin-top: 20px; font-size: 15px; color: var(--grey); }
-.more .b-line { margin-top: 12px; min-height: 44px; font-size: 16px; font-weight: 600; border-width: 1.5px; }
+.more .b-line { min-height: 44px; font-size: 16px; font-weight: 600; border-width: 1.5px; }
+.more-ctl { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 12px; }
+.more > .more-ctl:first-child { margin-top: 0; }
 
 /* tenendo premuto, la riga si accende piano; poi si stacca e segue il dito */
 .row { position: relative; isolation: isolate; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
@@ -215,6 +224,31 @@ button { font: inherit; color: inherit; background: none; border: 0; cursor: poi
 .ren input::placeholder { color: var(--grey); font-weight: 400; }
 .ren small { font-size: 15px; color: var(--grey); margin-top: 6px; }
 
+/* ---------- esercizio aggiunto: nome, serie, ripetizioni, recupero ---------- */
+
+.newex { padding: 16px var(--pad) 22px; color: var(--white); font-size: 17px; border-bottom: 1px solid var(--rule); }
+.newex.inl { padding: 4px 0 6px; border-bottom: 0; }
+.det .newex.inl { padding: 2px 0 0; }
+.newex h2 { font-size: 21px; font-weight: 700; line-height: 1.15; margin-bottom: 12px; }
+.newex .f { display: flex; align-items: center; gap: 12px; min-height: 64px; border-bottom: 1px solid var(--rule); }
+.newex .f > .k { margin-right: auto; }
+.newex .f.col { flex-direction: column; align-items: stretch; gap: 10px; padding-top: 14px; border-bottom: 0; }
+.mini { display: flex; align-items: center; gap: 6px; }
+.mini button { width: 44px; height: 44px; border: 1.5px solid var(--edge); border-radius: 10px; display: grid; place-items: center; }
+.mini output { min-width: 2ch; text-align: center; font-size: 24px; font-weight: 700; }
+.rp { display: flex; align-items: baseline; gap: 8px; color: var(--grey); }
+.rp input {
+  width: 2.4em; height: 44px; text-align: center;
+  background: none; border: 0; border-bottom: 2px solid var(--edge); border-radius: 0; outline: 0;
+  font: inherit; font-size: 24px; font-weight: 700; color: var(--white); caret-color: var(--panel);
+}
+.rp input:focus { border-bottom-color: var(--panel); }
+.newex .seg { width: 100%; }
+.newex .seg button { flex: 1; width: auto; font-size: 17px; }
+.newex .det-ctl { margin-top: 18px; }
+.newex .det-ctl .b-line { min-height: 52px; font-size: 17px; font-weight: 700; border-width: 2px; }
+@media (hover: hover) { .mini button:hover { border-color: var(--white); } }
+
 /* ---------- Duo aperto: si legge da più lontano ---------- */
 
 @media (min-width: 600px) {
@@ -230,6 +264,12 @@ button { font: inherit; color: inherit; background: none; border: 0; cursor: poi
   .row .nm small, .row .st { font-size: 16px; }
   .more, .ren label, .ren small { font-size: 16px; }
   .ren input { font-size: 20px; height: 48px; }
+  .newex { font-size: 18px; }
+  .newex h2 { font-size: 24px; }
+  .newex .seg button { font-size: 18px; }
+  .b-yes { min-height: 58px; font-size: 19px; }
+  .newex .det-ctl .b-line { min-height: 58px; font-size: 19px; }
+  .more .b-line { min-height: 48px; font-size: 17px; }
 }
 
 /* ---------- Duo aperto in orizzontale e schermi larghi ---------- */
@@ -240,6 +280,8 @@ button { font: inherit; color: inherit; background: none; border: 0; cursor: poi
   .lead { grid-column: 1; align-self: start; position: sticky; top: env(safe-area-inset-top); }
   .list { grid-column: 2; padding-top: 0; border-top: 1px solid var(--rule); }
   .rest { border-bottom: 0; }
+  .top.many .seg { max-width: 520px; }
+  .top + .newex { grid-column: 1; }
 }
 
 @media (prefers-reduced-motion: reduce) {

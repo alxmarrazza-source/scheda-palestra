@@ -1,15 +1,17 @@
 'use strict';
 
 const KEY = 'scheda-palestra.v1';
-const DAYS = ['A', 'B', 'C'];
+const BASE = ['A', 'B', 'C'];   // i giorni della scheda
+const EXTRA = 'DEFG';           // le lettere dei giorni aggiunti sul telefono (al massimo una settimana)
+const RESTS = [60, 90, 120, 150, 180];   // i recuperi fra cui scegliere per un esercizio aggiunto
 const ACTIVE_MS = 6 * 3600e3;   // una seduta resta "aperta" per 6 ore dall'ultima serie
 const WORK_S = 40;              // durata media di una serie, per la stima dei minuti
 const ENDED_SHOW_MS = 45e3;     // quanto resta visibile "Recupero finito"
 
 /* ---------- dati ---------- */
 
-// custom = ordine e nomi cambiati sul telefono; lo storico resta legato all'id, non al nome
-function blank() { return { v: 1, sessions: [], timer: null, focus: {}, draft: null, lastBackup: null, custom: { order: {}, names: {} } }; }
+// custom = ordine e nomi cambiati sul telefono, giorni ed esercizi aggiunti; lo storico resta legato all'id, non al nome
+function blank() { return { v: 1, sessions: [], timer: null, focus: {}, draft: null, lastBackup: null, custom: { order: {}, names: {}, days: [], added: {} } }; }
 function load() {
   try {
     const s = JSON.parse(localStorage.getItem(KEY));
@@ -17,16 +19,35 @@ function load() {
   } catch (e) { /* dati illeggibili: si riparte puliti */ }
   return blank();
 }
-// tiene solo ordini e nomi ben fatti (anche da una copia vecchia o modificata a mano)
+const cleanName = t => (typeof t === 'string' ? t.replace(/\s+/g, ' ').trim().slice(0, 40) : '');
+// un esercizio aggiunto sul telefono: { id: 'u-…', name, sets, reps: '8-10', rest }
+function cleanEx(x) {
+  if (!x || typeof x !== 'object' || typeof x.id !== 'string' || !/^u-[a-z0-9]{1,24}$/.test(x.id)) return null;
+  const name = cleanName(x.name);
+  const ok = name && Number.isInteger(x.sets) && x.sets >= 1 && x.sets <= 10 &&
+    typeof x.reps === 'string' && /^\d{1,2}(-\d{1,2})?$/.test(x.reps) && Number.isInteger(x.rest) && x.rest >= 15 && x.rest <= 600;
+  return ok ? { id: x.id, name, sets: x.sets, reps: x.reps, rest: x.rest } : null;
+}
+// tiene solo ordini, nomi, giorni ed esercizi ben fatti (anche da una copia vecchia o modificata a mano)
 function tidy(s) {
   const c = s.custom && typeof s.custom === 'object' ? s.custom : {};
-  const out = { order: {}, names: {} };
+  const out = { order: {}, names: {}, days: [], added: {} };
+  if (Array.isArray(c.days)) out.days = [...new Set(c.days.filter(d => typeof d === 'string' && d.length === 1 && EXTRA.includes(d)))].sort();
+  const all = [...BASE, ...out.days];
+  if (c.added && typeof c.added === 'object') {
+    const seen = new Set();
+    for (const d of all) {
+      if (!Array.isArray(c.added[d])) continue;
+      const list = c.added[d].map(cleanEx).filter(x => x && !seen.has(x.id) && seen.add(x.id));
+      if (list.length) out.added[d] = list;
+    }
+  }
   if (c.order && typeof c.order === 'object') {
-    for (const d of DAYS) if (Array.isArray(c.order[d]) && c.order[d].every(x => typeof x === 'string')) out.order[d] = c.order[d].slice();
+    for (const d of all) if (Array.isArray(c.order[d]) && c.order[d].every(x => typeof x === 'string')) out.order[d] = c.order[d].slice();
   }
   if (c.names && typeof c.names === 'object') {
     for (const k of Object.keys(c.names)) {
-      const t = typeof c.names[k] === 'string' ? c.names[k].replace(/\s+/g, ' ').trim().slice(0, 40) : '';
+      const t = cleanName(c.names[k]);
       if (t) out.names[k] = t;
     }
   }
@@ -37,6 +58,12 @@ let S = load();
 function save() { localStorage.setItem(KEY, JSON.stringify(S)); }
 
 const partsOf = it => (it.parts ? it.parts : [it]);
+// i giorni nell'ordine in cui si fanno: A, B, C e poi quelli aggiunti
+const days = () => [...BASE, ...S.custom.days];
+const isExtraDay = d => S.custom.days.includes(d);
+const isAdded = id => id.startsWith('u-');
+// gli esercizi di un giorno nell'ordine di partenza: quelli della scheda e poi quelli aggiunti
+const baseItems = day => [...(PLAN[day] || []), ...(S.custom.added[day] || [])];
 const count = (s, id) => (s && s.log[id] ? s.log[id].length : 0);
 
 /* ---------- la scheda con l'ordine e i nomi scelti sul telefono ---------- */
@@ -48,7 +75,7 @@ function planOf(day) {
   const pos = id => { const i = ord.indexOf(id); return i < 0 ? ord.length : i; };
   const names = S.custom.names;
   const rename = ex => (Object.prototype.hasOwnProperty.call(names, ex.id) ? { ...ex, name: names[ex.id] } : ex);
-  planCache[day] = PLAN[day]
+  planCache[day] = baseItems(day)
     .map((it, i) => ({ it, i }))
     .sort((a, b) => pos(a.it.id) - pos(b.it.id) || a.i - b.i)
     .map(({ it }) => (it.parts ? { ...it, parts: it.parts.map(rename) } : rename(it)));
@@ -57,10 +84,10 @@ function planOf(day) {
 function customChanged() { planCache = {}; save(); }
 // il nome scritto nella scheda originale, e gli altri giorni che hanno lo stesso esercizio
 function baseEx(id) {
-  for (const d of DAYS) for (const it of PLAN[d]) for (const p of partsOf(it)) if (p.id === id) return p;
+  for (const d of BASE) for (const it of PLAN[d]) for (const p of partsOf(it)) if (p.id === id) return p;
   return null;
 }
-const daysWith = id => DAYS.filter(d => PLAN[d].some(it => partsOf(it).some(p => p.id === id)));
+const daysWith = id => BASE.filter(d => PLAN[d].some(it => partsOf(it).some(p => p.id === id)));
 const renamed = id => Object.prototype.hasOwnProperty.call(S.custom.names, id);
 
 function steps(day) {
@@ -164,13 +191,19 @@ const I = {
 /* ---------- stato dell'interfaccia ---------- */
 
 // rename = l'esercizio di cui si sta cambiando il nome; noClickUntil = dopo un trascinamento il tocco non apre la riga
-const ui = { day: null, open: null, edit: false, rename: null, lastSeen: Date.now(), flipKey: null, lastLog: 0, noClickUntil: 0 };
+// newDay = il giorno appena creato col «+», che esiste davvero solo dal primo esercizio; prevDay = dove si torna con «Annulla»
+// form = l'esercizio che si sta scrivendo: mode 'first' (giorno vuoto), 'add' (in fondo all'elenco) o 'edit' (nel dettaglio)
+const ui = { day: null, open: null, edit: false, rename: null, lastSeen: Date.now(), flipKey: null, lastLog: 0, noClickUntil: 0, newDay: null, prevDay: null, form: null };
 
 function initialDay() {
   const recent = [...S.sessions].reverse().find(s => Object.keys(s.log).length);
-  if (!recent) return 'A';
+  if (!recent || !days().includes(recent.day)) return 'A';
   if (Date.now() - lastAct(recent) < ACTIVE_MS) return recent.day;
-  return DAYS[(DAYS.indexOf(recent.day) + 1) % 3];
+  return nextDay(recent.day);
+}
+function nextDay(day) {
+  const list = days(), i = list.indexOf(day);
+  return i < 0 ? 'A' : list[(i + 1) % list.length];
 }
 
 /* ---------- disegno ---------- */
@@ -182,31 +215,49 @@ function render() {
   const s = activeSession(day);
   const st = nextStep(day, s);
   const total = totalSets(day), done = doneSets(day, s);
+  const items = planOf(day);
+  const empty = !items.length;
+  // un giorno vuoto mostra subito dove scrivere il primo esercizio
+  if (empty && (!ui.form || ui.form.mode !== 'first')) ui.form = blankForm('first');
+  if (!empty && ui.form && ui.form.mode === 'first') ui.form = null;
   let sum;
-  if (!done) sum = `${total} serie · circa ${estimateMin(day)} min`;
+  if (empty) sum = 'Ancora nessun esercizio';
+  else if (!done) sum = `${total} serie · circa ${estimateMin(day)} min`;
   else if (st) sum = `${done} di ${total} serie fatte`;
   else sum = 'Allenamento finito';
 
+  // i giorni in alto; il giorno appena creato compare al suo posto anche prima del primo esercizio
+  const list = ui.newDay ? [...days(), ui.newDay].sort() : days();
+  const canAdd = list.length < BASE.length + EXTRA.length;
+  const adding = ui.form && ui.form.mode === 'add';
+  const custom = isExtraDay(day);
   app.innerHTML = `
-    <header class="top">
+    <header class="top${list.length > BASE.length ? ' many' : ''}">
       <h1>Giorno ${day}</h1>
       <div class="seg" role="group" aria-label="Giorno">
-        ${DAYS.map(d => `<button type="button" data-a="day" data-v="${d}" aria-pressed="${d === day}">${d}</button>`).join('')}
+        ${list.map(d => `<button type="button" data-a="day" data-v="${d}" aria-pressed="${d === day}">${d}</button>`).join('')}
+        ${canAdd ? `<button type="button" class="add" data-a="newday" aria-label="Aggiungi un giorno">${ic(I.plus)}</button>` : ''}
       </div>
       <p class="sum">${sum}</p>
     </header>
+    ${empty ? formHTML(day, ui.form) : `
     <div class="lead">
       ${signHTML(day, s, st)}
       <div id="rest-slot">${restHTML(day, s, st)}</div>
     </div>
     <section class="list" aria-label="Esercizi del giorno ${day}">
-      ${planOf(day).map(it => rowHTML(day, s, st, it)).join('')}
+      ${items.map(it => rowHTML(day, s, st, it)).join('')}
       <div class="more">
-        <p>Per cambiare l'ordine tieni premuto un esercizio e trascinalo.</p>
-        ${S.custom.order[day] ? `<button type="button" class="b-line" data-a="reset">Rimetti l'ordine della scheda</button>` : ''}
+        ${adding ? formHTML(day, ui.form) : `
+        ${items.length > 1 ? `<p>Per cambiare l'ordine tieni premuto un esercizio e trascinalo.</p>` : ''}
+        <div class="more-ctl">
+          <button type="button" class="b-line" data-a="addex">Aggiungi un esercizio</button>
+          ${S.custom.order[day] ? `<button type="button" class="b-line" data-a="reset">${custom ? "Rimetti l'ordine in cui li hai aggiunti" : "Rimetti l'ordine della scheda"}</button>` : ''}
+          ${custom ? `<button type="button" class="b-line" data-a="delday">Elimina il giorno ${day}</button>` : ''}
+        </div>`}
       </div>
       ${backupHTML()}
-    </section>`;
+    </section>`}`;
 
   const big = app.querySelector('.big');
   const k = st ? `${day}:${st.ex.id}:${st.i}` : `${day}:fine`;
@@ -221,7 +272,7 @@ function signHTML(day, s, st) {
     return `<section class="sign fin" aria-live="polite">
       <p class="l1">${ic(I.check)}<span class="name">Giorno ${day} finito</span></p>
       <p class="big"><span>${totalSets(day)}</span><small>serie</small>${mins ? `<small>in</small><span>${mins}</span><small>min</small>` : ''}</p>
-      <p class="prev">La prossima volta: Giorno ${DAYS[(DAYS.indexOf(day) + 1) % 3]}</p>
+      <p class="prev">La prossima volta: Giorno ${nextDay(day)}</p>
     </section>`;
   }
   const p = proposal(st, s);
@@ -320,6 +371,7 @@ function rowHTML(day, s, st, it) {
 
 function detHTML(day, s, st, it, isCur, isDone) {
   const parts = partsOf(it);
+  if (ui.form && ui.form.mode === 'edit' && ui.form.id === it.id) return `<div class="det">${formHTML(day, ui.form)}</div>`;
   if (ui.rename === it.id) return renameHTML(day, it);
   const tables = parts.map(p => {
     const today = (s && s.log[p.id]) || [];
@@ -336,7 +388,10 @@ function detHTML(day, s, st, it, isCur, isDone) {
   const btns = [];
   if (!isCur && !isDone) btns.push(`<button type="button" class="b-line" data-a="focus" data-v="${it.id}">Fai adesso</button>`);
   if (any) btns.push(`<button type="button" class="b-line" data-a="undo" data-v="${it.id}">Togli l'ultima serie</button>`);
-  btns.push(`<button type="button" class="b-line" data-a="rename" data-v="${it.id}">${parts.length > 1 ? 'Cambia i nomi' : 'Cambia nome'}</button>`);
+  if (isAdded(it.id)) {
+    btns.push(`<button type="button" class="b-line" data-a="editex" data-v="${it.id}">Modifica</button>`);
+    btns.push(`<button type="button" class="b-line" data-a="rmex" data-v="${it.id}">Togli dal giorno</button>`);
+  } else btns.push(`<button type="button" class="b-line" data-a="rename" data-v="${it.id}">${parts.length > 1 ? 'Cambia i nomi' : 'Cambia nome'}</button>`);
   return `<div class="det">${tables}<div class="det-ctl">${btns.join('')}</div></div>`;
 }
 
@@ -356,6 +411,155 @@ function renameHTML(day, it) {
       <button type="button" class="b-line" data-a="renamed">Fatto</button>
       <button type="button" class="b-line" data-a="unname" data-v="${it.id}"${changed ? '' : ' hidden'}>${parts.length > 1 ? 'Rimetti i nomi della scheda' : 'Rimetti il nome della scheda'}</button>
     </div></div>`;
+}
+
+/* ---------- esercizi e giorni aggiunti ---------- */
+
+function blankForm(mode, from) {
+  const f = from || ui.form;
+  return { mode, id: null, name: '', sets: f ? f.sets : 3, from: f ? f.from : '8', to: f ? f.to : '10', rest: f ? f.rest : 120 };
+}
+function formOf(ex) {
+  const [a, b] = ex.reps.split('-');
+  return { mode: 'edit', id: ex.id, name: ex.name, sets: ex.sets, from: a, to: b || a, rest: ex.rest };
+}
+// nome, serie, ripetizioni e recupero: si scrivono dentro l'elenco, senza aprire un'altra schermata
+function formHTML(day, f) {
+  const first = f.mode === 'first', edit = f.mode === 'edit';
+  const title = first ? `<h2>Primo esercizio del giorno ${day}</h2>` : edit ? '' : '<h2>Nuovo esercizio</h2>';
+  let second;
+  if (edit) second = `<button type="button" class="b-line" data-a="nx-close">Annulla</button>`;
+  else if (!first) second = `<button type="button" class="b-line" data-a="nx-close">Chiudi</button>`;
+  else if (ui.newDay === day) second = `<button type="button" class="b-line" data-a="nx-drop">Annulla</button>`;
+  else second = `<button type="button" class="b-line" data-a="delday">Elimina il giorno ${day}</button>`;
+  const ok = !!cleanName(f.name);
+  return `<section class="newex${first ? '' : ' inl'}" aria-label="${edit ? 'Modifica esercizio' : 'Nuovo esercizio'}">
+      ${title}
+      <div class="ren">
+        <label for="nx-name">Nome</label>
+        <input id="nx-name" data-x="name" value="${esc(f.name)}" placeholder="Per esempio Panca piana" maxlength="40" autocomplete="off" autocapitalize="sentences" spellcheck="false" enterkeyhint="done">
+      </div>
+      <div class="f"><span class="k" id="nx-sets-l">Serie</span>
+        <div class="mini" role="group" aria-labelledby="nx-sets-l">
+          <button type="button" data-a="nx-sets" data-d="-1" aria-label="Una serie in meno">${ic(I.minus)}</button>
+          <output id="nx-sets" aria-live="polite">${f.sets}</output>
+          <button type="button" data-a="nx-sets" data-d="1" aria-label="Una serie in più">${ic(I.plus)}</button>
+        </div>
+      </div>
+      <div class="f"><span class="k">Ripetizioni</span>
+        <span class="rp">da <input data-x="from" value="${esc(f.from)}" inputmode="numeric" maxlength="2" autocomplete="off" enterkeyhint="done" aria-label="Ripetizioni, da"> a <input data-x="to" value="${esc(f.to)}" inputmode="numeric" maxlength="2" autocomplete="off" enterkeyhint="done" aria-label="Ripetizioni, fino a"></span>
+      </div>
+      <div class="f col"><span class="k" id="nx-rest-l">Recupero</span>
+        <div class="seg" role="group" aria-labelledby="nx-rest-l">
+          ${RESTS.map(r => `<button type="button" data-a="nx-rest" data-v="${r}" aria-pressed="${r === f.rest}">${restTxt(r)}</button>`).join('')}
+        </div>
+      </div>
+      <div class="det-ctl">
+        <button type="button" class="b-yes" data-a="${edit ? 'nx-save' : 'nx-add'}"${ok ? '' : ' disabled'}>${edit ? 'Salva' : 'Aggiungi'}</button>
+        ${second}
+      </div>
+    </section>`;
+}
+// dal modulo all'esercizio: le ripetizioni «da 8 a 10» diventano '8-10', «da 12 a 12» diventa '12'
+function exFromForm(f, id) {
+  const a = Math.min(99, Math.max(1, parseInt(f.from, 10) || parseInt(f.to, 10) || 8));
+  const b = Math.min(99, Math.max(a, parseInt(f.to, 10) || a));
+  return { id, name: cleanName(f.name), sets: f.sets, reps: b > a ? `${a}-${b}` : `${a}`, rest: f.rest };
+}
+const newId = () => 'u-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
+
+function addExercise() {
+  const day = ui.day, f = ui.form;
+  if (!f || !cleanName(f.name)) return;
+  const ex = exFromForm(f, newId());
+  if (ui.newDay === day) { S.custom.days = [...S.custom.days, day].sort(); ui.newDay = null; ui.prevDay = null; }
+  (S.custom.added[day] = S.custom.added[day] || []).push(ex);
+  // il modulo resta aperto in fondo all'elenco, pronto per il prossimo esercizio
+  ui.form = blankForm('add', f);
+  customChanged();
+  render();
+  const row = app.querySelector(`.list .row[data-v="${ex.id}"]`);
+  if (row) row.classList.add('moved');
+  const form = app.querySelector('.newex');
+  if (form) form.scrollIntoView({ block: 'end', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+}
+function saveExercise() {
+  const day = ui.day, f = ui.form;
+  const list = S.custom.added[day] || [];
+  const k = list.findIndex(x => x.id === f.id);
+  if (k < 0 || !cleanName(f.name)) return;
+  list[k] = exFromForm(f, f.id);
+  ui.form = null;
+  S.draft = null;
+  customChanged();
+  render();
+}
+// togliere un esercizio cancella anche le sue serie segnate: senza l'esercizio non servono più a niente
+function dropLogs(test) {
+  let had = false;
+  for (const s of S.sessions) for (const id of Object.keys(s.log)) if (test(s, id)) { had = true; delete s.log[id]; }
+  S.sessions = S.sessions.filter(s => Object.keys(s.log).length);
+  return had;
+}
+const hasLogs = test => S.sessions.some(s => Object.keys(s.log).some(id => test(s, id) && s.log[id].length));
+function removeExercise(id) {
+  const day = ui.day, list = S.custom.added[day] || [];
+  const ex = list.find(x => x.id === id);
+  if (!ex) return;
+  const mine = (s, k) => k === id;
+  if (!confirm(`Tolgo «${ex.name}» dal giorno ${day}?${hasLogs(mine) ? ' Si cancellano anche le serie segnate.' : ''}`)) return;
+  const live = activeSession(day);
+  S.custom.added[day] = list.filter(x => x !== ex);
+  if (!S.custom.added[day].length) delete S.custom.added[day];
+  if (S.custom.order[day]) S.custom.order[day] = S.custom.order[day].filter(x => x !== id);
+  if (S.focus[day] && S.focus[day].id === id) delete S.focus[day];
+  dropLogs(mine);
+  // la seduta di oggi conteneva solo quell'esercizio: anche il suo recupero non serve più
+  if (live && !S.sessions.includes(live) && S.timer) stopTimer();
+  S.draft = null;
+  ui.open = null; ui.form = null;
+  customChanged();
+  render();
+}
+function deleteDay(day) {
+  if (!isExtraDay(day)) return;
+  const n = (S.custom.added[day] || []).length;
+  const ofDay = s => s.day === day;
+  const logs = S.sessions.some(s => ofDay(s) && Object.keys(s.log).length);
+  const what = n === 0 ? '' : n === 1 ? ' con il suo esercizio' : ` con i suoi ${n} esercizi`;
+  if (!confirm(`Elimino il giorno ${day}${what}?${logs ? ' Si cancellano anche le serie segnate in quel giorno.' : ''}`)) return;
+  const live = activeSession(day);
+  if (live && S.timer) stopTimer();
+  const prev = days()[days().indexOf(day) - 1] || 'A';
+  S.custom.days = S.custom.days.filter(d => d !== day);
+  delete S.custom.added[day];
+  delete S.custom.order[day];
+  delete S.focus[day];
+  S.sessions = S.sessions.filter(s => !ofDay(s));
+  S.draft = null;
+  ui.day = prev; ui.open = null; ui.edit = false; ui.rename = null; ui.form = null;
+  customChanged();
+  render();
+  window.scrollTo(0, 0);
+}
+// il «+» apre un giorno nuovo: la prima lettera libera dopo C
+function newDay() {
+  // il giorno nuovo è già aperto e vuoto: il «+» porta solo al campo del nome
+  if (ui.newDay) { const f = document.getElementById('nx-name'); if (f) f.focus(); return; }
+  const d = [...EXTRA].find(x => !S.custom.days.includes(x));
+  if (!d) return;
+  ui.prevDay = ui.day; ui.newDay = d; ui.day = d;
+  ui.open = null; ui.edit = false; ui.rename = null; ui.form = blankForm('first', null);
+  S.draft = null;
+  save();
+  render();
+  window.scrollTo(0, 0);
+  const f = document.getElementById('nx-name');
+  if (f) f.focus();
+}
+function leaveNewDay() {
+  if (ui.newDay && ui.day === ui.newDay) ui.day = ui.prevDay && days().includes(ui.prevDay) ? ui.prevDay : 'A';
+  ui.newDay = null; ui.prevDay = null; ui.form = null;
 }
 
 function backupHTML() {
@@ -442,7 +646,7 @@ function unname(itemId) {
   render();
 }
 function resetOrder(day) {
-  if (!confirm(`Rimetto gli esercizi del giorno ${day} nell'ordine della scheda?`)) return;
+  if (!confirm(`Rimetto gli esercizi del giorno ${day} ${isExtraDay(day) ? "nell'ordine in cui li hai aggiunti" : "nell'ordine della scheda"}?`)) return;
   delete S.custom.order[day];
   customChanged();
   render();
@@ -479,6 +683,7 @@ function lift() {
     if (shift) window.scrollBy(0, shift);
   }
   ui.open = null; ui.rename = null;
+  if (ui.form && ui.form.mode === 'edit') ui.form = null;
   const sy = scrollY;
   const rows = [...app.querySelectorAll('.list .row')];
   d.items = rows.map(r => { const b = r.getBoundingClientRect(); return { r, top: b.top + sy, h: b.height }; });
@@ -540,7 +745,7 @@ function drop(keep) {
     if (keep && d.to !== d.from) {
       const ids = d.items.map(x => x.r.dataset.v);
       ids.splice(d.to, 0, ids.splice(d.from, 1)[0]);
-      if (ids.join() === PLAN[day].map(it => it.id).join()) delete S.custom.order[day];
+      if (ids.join() === baseItems(day).map(it => it.id).join()) delete S.custom.order[day];
       else S.custom.order[day] = ids;
       customChanged();
     }
@@ -692,7 +897,7 @@ async function exportData() {
 const isNum = n => typeof n === 'number' && isFinite(n);
 function validCopy(d) {
   if (!d || d.v !== 1 || !Array.isArray(d.sessions)) return false;
-  return d.sessions.every(s => s && DAYS.includes(s.day) && isNum(s.start) && s.log && typeof s.log === 'object' && !Array.isArray(s.log) &&
+  return d.sessions.every(s => s && typeof s.day === 'string' && /^[A-G]$/.test(s.day) && isNum(s.start) && s.log && typeof s.log === 'object' && !Array.isArray(s.log) &&
     Object.values(s.log).every(a => Array.isArray(a) && a.every(x => x && isNum(x.kg) && isNum(x.reps) && isNum(x.t))));
 }
 const restoreInput = document.getElementById('restore');
@@ -708,7 +913,8 @@ restoreInput.addEventListener('change', async () => {
     S = tidy(Object.assign(blank(), d));
     planCache = {};
     save();
-    ui.day = initialDay(); ui.open = null; ui.edit = false; ui.rename = null;
+    ui.newDay = null; ui.prevDay = null;
+    ui.day = initialDay(); ui.open = null; ui.edit = false; ui.rename = null; ui.form = null;
     render();
   } catch (e) {
     alert('Questo file non è una copia della scheda. Scegli il file «scheda-palestra-…json» che avevi salvato.');
@@ -724,8 +930,42 @@ app.addEventListener('click', e => {
   const day = ui.day, s = activeSession(day), st = nextStep(day, s);
   switch (a) {
     case 'day':
-      if (v !== day) { ui.day = v; ui.open = null; ui.edit = false; S.draft = null; save(); render(); }
+      if (v !== day) {
+        if (v !== ui.newDay) leaveNewDay();
+        ui.day = v; ui.open = null; ui.edit = false; ui.rename = null; ui.form = null; S.draft = null; save(); render();
+      }
       break;
+    case 'newday': newDay(); break;
+    case 'delday': deleteDay(day); break;
+    case 'addex': {
+      ui.form = blankForm('add'); ui.rename = null;
+      render();
+      const f = document.getElementById('nx-name');
+      if (f) f.focus();
+      break;
+    }
+    case 'editex': {
+      const ex = (S.custom.added[day] || []).find(x => x.id === v);
+      if (ex) { ui.form = formOf(ex); ui.rename = null; render(); }
+      break;
+    }
+    case 'rmex': removeExercise(v); break;
+    case 'nx-sets': {
+      if (!ui.form) break;
+      ui.form.sets = Math.min(10, Math.max(1, ui.form.sets + +b.dataset.d));
+      const o = document.getElementById('nx-sets');
+      if (o) o.textContent = ui.form.sets;
+      break;
+    }
+    case 'nx-rest':
+      if (!ui.form) break;
+      ui.form.rest = +v;
+      b.parentElement.querySelectorAll('button').forEach(x => x.setAttribute('aria-pressed', String(x === b)));
+      break;
+    case 'nx-add': addExercise(); break;
+    case 'nx-save': saveExercise(); break;
+    case 'nx-close': ui.form = null; render(); break;
+    case 'nx-drop': leaveNewDay(); save(); render(); break;
     case 'log':
       if (Date.now() - ui.lastLog < 800) break;   // un secondo tocco per sbaglio non segna due serie
       ui.lastLog = Date.now(); unlockAudio(); logSet(); break;
@@ -743,7 +983,11 @@ app.addEventListener('click', e => {
       break;
     }
     case 'skip': stopTimer(); save(); render(); break;
-    case 'open': ui.open = ui.open === v ? null : v; ui.rename = null; render(); break;
+    case 'open':
+      ui.open = ui.open === v ? null : v; ui.rename = null;
+      if (ui.form && ui.form.mode === 'edit') ui.form = null;
+      render();
+      break;
     case 'focus': S.focus[day] = { id: v, t: Date.now() }; S.draft = null; ui.edit = false; ui.open = null; save(); render(); window.scrollTo({ top: 0, behavior: 'smooth' }); break;
     case 'undo': undo(v); break;
     case 'export': exportData(); break;
@@ -762,6 +1006,14 @@ app.addEventListener('click', e => {
 
 app.addEventListener('input', e => {
   if (e.target.dataset && e.target.dataset.n) { setName(e.target.dataset.n, e.target.value); return; }
+  const x = e.target.dataset && e.target.dataset.x;
+  if (x) {
+    if (!ui.form) return;
+    ui.form[x] = e.target.value;
+    const go = app.querySelector('[data-a="nx-add"], [data-a="nx-save"]');
+    if (go) go.disabled = !cleanName(ui.form.name);
+    return;
+  }
   const f = e.target.dataset && e.target.dataset.f;
   if (!f) return;
   const day = ui.day, s = activeSession(day), st = nextStep(day, s);
@@ -791,7 +1043,7 @@ app.addEventListener('animationend', e => e.target.classList.remove('flip'));
 
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState !== 'visible') { ui.lastSeen = Date.now(); if (drag) drop(false); return; }
-  if (Date.now() - ui.lastSeen > 3600e3) { ui.day = initialDay(); ui.open = null; ui.edit = false; ui.rename = null; }
+  if (Date.now() - ui.lastSeen > 3600e3) { leaveNewDay(); ui.day = initialDay(); ui.open = null; ui.edit = false; ui.rename = null; ui.form = null; }
   if (phase() === 'run') scheduleBeep((S.timer.end - Date.now()) / 1000); else cancelBeep();
   render();
 });

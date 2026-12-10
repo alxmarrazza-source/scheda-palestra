@@ -1,14 +1,10 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
-  <rect width="1024" height="1024" fill="#FFCD00"/>
-  <g transform="translate(-15 0)">
-    <rect x="150" y="312" width="400" height="400" rx="36" fill="#111111"/>
-    <g fill="#F4F4F2">
-      <rect x="232" y="498" width="236" height="28"/>
-      <rect x="228" y="457" width="30" height="110" rx="6"/>
-      <rect x="264" y="432" width="36" height="160" rx="6"/>
-      <rect x="400" y="432" width="36" height="160" rx="6"/>
-      <rect x="442" y="457" width="30" height="110" rx="6"/>
-    </g>
-    <polygon points="620,480 790,480 790,400 905,512 790,624 790,544 620,544" fill="#111111"/>
+  <rect width="1024" height="1024" fill="#1A1C1E"/>
+  <g fill="#FFCD00">
+    <rect x="186" y="489" width="652" height="46" rx="10"/>
+    <rect x="300" y="312" width="82" height="400" rx="26"/>
+    <rect x="642" y="312" width="82" height="400" rx="26"/>
+    <rect x="216" y="382" width="66" height="260" rx="22"/>
+    <rect x="742" y="382" width="66" height="260" rx="22"/>
   </g>
 </svg>
